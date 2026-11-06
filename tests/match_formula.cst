@@ -38,10 +38,13 @@ let pred_if n = match n with
   | Z -> ()
   | S m -> ()
 
-(* 3. a `match` in a `val` refinement: the definition's obligation has it as its goal *)
+(* 3. a `match` in a `val` refinement: the definition's obligation has it as its goal.
+   The `Z` arm returns `n` (= Z there), not the constructor `Z`: on this base a refined
+   arm returning a nullary constructor gets no result equation (todo 57b,
+   refined-rec-defs), which would fail the arm for a reason other than this test's *)
 val pred2 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = m}
 let pred2 n = match n with
-  | Z -> Z
+  | Z -> n
   | S m -> m
 
 (* 4. the same `match` as a hypothesis: the postcondition of the call to pred_spec *)

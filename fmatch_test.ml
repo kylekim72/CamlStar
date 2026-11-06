@@ -102,7 +102,7 @@ let arm pat body = { br_pat = pat; br_when = None; br_body = body }
 let () =
   print_endline "let in a formula:";
   let ctx = Fmatch.ctx_of_module (fst (vcs_of "module E\n")) in
-  let el = Fmatch.eliminate ctx in
+  let el = Fmatch.eliminate ctx Fmatch.Neg in               (* B4 does not depend on polarity *)
   let x = fresh_var "x" and y = fresh_var "y" and s = fresh_var "s"
   and a = fresh_var "a" and b = fresh_var "b" in
   let le_xy = app (fv "le") [ v x; v y ] in
@@ -129,7 +129,7 @@ let () =
 let () =
   print_endline "constant patterns:";
   let ctx = Fmatch.ctx_of_module (fst (vcs_of "module E\n")) in
-  let el = Fmatch.eliminate ctx in
+  let el = Fmatch.eliminate ctx Fmatch.Neg in               (* B5 makes no quantifier *)
   let x = fresh_var "x" and y = fresh_var "y" and s = fresh_var "s" and n = fresh_var "n"
   and m = fresh_var "m" and c = fresh_var "c" and d = fresh_var "d" in
   let p name = app (fv name) [ v x ] in                  (* formula placeholders *)
@@ -182,13 +182,115 @@ let () =
     (mk_and (mk_imp (v c) (mk_and (mk_imp (v d) (p "phi")) (mk_imp (mk_not (v d)) (p "psi"))))
        (mk_imp (mk_not (v c)) (p "chi")));
 
-  (* left for later steps: constructor patterns (B6), a `when` guard (B9) *)
+  (* left alone here: constructor patterns of a type this module does not declare (B6
+     needs the constructor table), a `when` guard (B9) *)
   let cons_m = Tm_match (v n, [ arm (P_cons (lid_of_str "Z", [])) (p "phi");
                                 arm (P_cons (lid_of_str "S", [ P_var m ])) (p "psi") ]) in
-  check "constructor patterns: unchanged (B6)" (el cons_m) cons_m;
+  check "constructors not in the table: unchanged" (el cons_m) cons_m;
   let guarded = Tm_match (v n, [ { (arm (P_const (C_int 0)) (p "phi")) with br_when = Some (v c) };
                                  arm (P_wild (fresh_var "_")) (p "psi") ]) in
   check "a when guard: unchanged (B9)" (el guarded) guarded
+
+(* ===== B6: constructor patterns, the form chosen by polarity ===== *)
+
+(* does [t] contain a quantifier of kind [qk]? *)
+let rec has_quant (qk : quantifier) (t : term) : bool =
+  match t with
+  | Tm_quant q -> q.qk = qk || has_quant qk q.qbody
+  | Tm_app (f, a) -> has_quant qk f || has_quant qk a
+  | Tm_abs a -> has_quant qk a.xbody
+  | Tm_let (lbs, b) -> List.exists (fun lb -> has_quant qk lb.lb_def) lbs.lbs || has_quant qk b
+  | Tm_match (s, brs) -> has_quant qk s || List.exists (fun br -> has_quant qk br.br_body) brs
+  | Tm_ascribed (e, _) -> has_quant qk e
+  | Tm_var _ | Tm_fvar _ | Tm_const _ -> false
+
+let () =
+  print_endline "constructor patterns:";
+  let m0, _ = vcs_of {|
+module Ctors
+type nat = | Z : nat | S : nat -> nat
+type nlist = | NNil : nlist | NCons : nat -> nlist -> nlist
+type item = | Empty : item | Count : int -> item
+type list 'a = | Nil : list 'a | Cons : 'a -> list 'a -> list 'a
+|} in
+  let ctx = Fmatch.ctx_of_module m0 in
+  let neg = Fmatch.eliminate ctx Fmatch.Neg and pos = Fmatch.eliminate ctx Fmatch.Pos in
+  let pos_u = Fmatch.eliminate ctx ~under_universal:true Fmatch.Pos
+  and neg_u = Fmatch.eliminate ctx ~under_universal:true Fmatch.Neg in
+  let nat = Some (mk_base (B_app (lid_of_str "nat", [])))
+  and nlist = Some (mk_base (B_app (lid_of_str "nlist", []))) and int = Some t_int in
+  let n = fresh_var "n" and m = fresh_var "m" and l = fresh_var "l" and x = fresh_var "x"
+  and r = fresh_var "r" and it = fresh_var "it" and k = fresh_var "k" and y = fresh_var "y"
+  and c = fresh_var "c" in
+  let p name args = app (fv name) args in                  (* formula placeholders *)
+  let pc name subs = P_cons (lid_of_str name, subs) in
+  let z = fv "Z" and s_ t = app (fv "S") [ t ] in
+
+  (* match n with Z -> P | S m -> Q m *)
+  let nat_m = Tm_match (v n, [ arm (pc "Z" []) (p "P" []); arm (pc "S" [ P_var m ]) (p "Q" [ v m ]) ]) in
+  let and_form = mk_and (mk_imp (mk_eq (v n) z) (p "P" []))
+                   (mk_forall m nat (mk_imp (mk_eq (v n) (s_ (v m))) (p "Q" [ v m ]))) in
+  let or_form = mk_or (mk_and (mk_eq (v n) z) (p "P" []))
+                  (mk_exists m nat (mk_and (mk_eq (v n) (s_ (v m))) (p "Q" [ v m ]))) in
+  check "goal (Neg): ∧ ∀, Skolemized under the negation" (neg nat_m) and_form;
+  check "hypothesis (Pos): ∨ ∃, Skolemized" (pos nat_m) or_form;
+  check "hypothesis under a user ∀: ∧ ∀, merged, no ∀∃" (pos_u nat_m) and_form;
+  check "goal under a user ∃ (universal once negated): ∨ ∃" (neg_u nat_m) or_form;
+
+  (* a default arm, expanded into the missing constructor with fresh fields:
+     match l with NNil -> P | _ -> Q  ~>  (l = NNil ==> P) /\ ∀x:nat ∀r:nlist. l = NCons x r ==> Q *)
+  check "default arm: expanded, field sorts nat and nlist"
+    (neg (Tm_match (v l, [ arm (pc "NNil" []) (p "P" []); arm (P_wild (fresh_var "_")) (p "Q" []) ])))
+    (mk_and (mk_imp (mk_eq (v l) (fv "NNil")) (p "P" []))
+       (mk_forall x nat (mk_forall r nlist
+          (mk_imp (mk_eq (v l) (app (fv "NCons") [ v x; v r ])) (p "Q" [])))));
+
+  (* not exhaustive: the ∨ form adds the constructor no arm names (body `true`), so it
+     agrees with the ∧ form, where that constructor is simply unconstrained *)
+  let only_s = Tm_match (v n, [ arm (pc "S" [ P_var m ]) (p "Q" [ v m ]) ]) in
+  check "missing constructor, Pos: `\\/ n = Z` added"
+    (pos only_s)
+    (mk_or (mk_exists m nat (mk_and (mk_eq (v n) (s_ (v m))) (p "Q" [ v m ]))) (mk_eq (v n) z));
+  check "missing constructor, Neg: nothing added"
+    (neg only_s) (mk_forall m nat (mk_imp (mk_eq (v n) (s_ (v m))) (p "Q" [ v m ])));
+
+  (* an int field (EPR + LIA): outside any user quantifier no ∀ is made, the field is a
+     ground Skolem constant; only under a user's universal does a ∀k:int appear, merged *)
+  let item_m = Tm_match (v it, [ arm (pc "Empty" []) (p "R" []); arm (pc "Count" [ P_var k ]) (p "P" [ v k ]) ]) in
+  check_bool "int field, hypothesis: no ∀ (∃k:int, Skolemized)"
+    (not (has_quant Forall (pos item_m)) && has_quant Exists (pos item_m)) (string_of_term (pos item_m));
+  check_bool "int field, goal: only ∀ under the negation (∃ once negated)"
+    (not (has_quant Exists (neg item_m))) (string_of_term (neg item_m));
+  check "int field, hypothesis under a user ∀: ∀k:int, merged"
+    (pos_u item_m)
+    (mk_and (mk_imp (mk_eq (v it) (fv "Empty")) (p "R" []))
+       (mk_forall k int (mk_imp (mk_eq (v it) (app (fv "Count") [ v k ])) (p "P" [ v k ]))));
+
+  (* a match in an arm is rewritten at the same polarity *)
+  check "nested match in an arm"
+    (neg (Tm_match (v l, [ arm (pc "NNil" []) (p "P" []);
+                           arm (pc "NCons" [ P_var x; P_var r ])
+                             (Tm_match (v x, [ arm (pc "Z" []) (p "Q" []);
+                                               arm (pc "S" [ P_var y ]) (p "R" [ v y ]) ])) ])))
+    (mk_and (mk_imp (mk_eq (v l) (fv "NNil")) (p "P" []))
+       (mk_forall x nat (mk_forall r nlist
+          (mk_imp (mk_eq (v l) (app (fv "NCons") [ v x; v r ]))
+             (mk_and (mk_imp (mk_eq (v x) z) (p "Q" []))
+                (mk_forall y nat (mk_imp (mk_eq (v x) (s_ (v y))) (p "R" [ v y ]))))))));
+
+  (* a repeated constructor is unreachable *)
+  check "repeated constructor dropped"
+    (neg (Tm_match (v n, [ arm (pc "Z" []) (p "P" []); arm (pc "Z" []) (p "Q" []);
+                           arm (pc "S" [ P_var m ]) (p "R" [ v m ]) ])))
+    (mk_and (mk_imp (mk_eq (v n) z) (p "P" []))
+       (mk_forall m nat (mk_imp (mk_eq (v n) (s_ (v m))) (p "R" [ v m ]))));
+
+  (* left for B9: a polymorphic datatype, a when guard *)
+  let poly = Tm_match (v l, [ arm (pc "Nil" []) (p "P" []); arm (pc "Cons" [ P_var x; P_var r ]) (p "Q" []) ]) in
+  check "polymorphic datatype: unchanged (B9)" (neg poly) poly;
+  let guarded = Tm_match (v n, [ { (arm (pc "Z" []) (p "P" [])) with br_when = Some (v c) };
+                                 arm (pc "S" [ P_var m ]) (p "Q" []) ]) in
+  check "a when guard: unchanged (B9)" (neg guarded) guarded
 
 let () =
   if !failures > 0 then begin

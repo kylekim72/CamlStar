@@ -31,9 +31,18 @@ type ctor_info = {
 (* [lookup_ctor ctx c]: constructor [c] of the module, if it is one. *)
 val lookup_ctor : ctx -> string -> ctor_info option
 
-(* [eliminate ctx phi]: [phi] with every `match` and `if` in formula position rewritten
-   into connectives. *)
-val eliminate : ctx -> Ast.term -> Ast.term
+(* Where a formula sits in the query `axioms /\ hyps /\ ~goal`: [Pos] asserted as is (a
+   hypothesis, an axiom), [Neg] under the negation (the goal). *)
+type polarity = Pos | Neg
+
+(* [eliminate ctx ?under_universal pol phi]: [phi] with every `match` and `if` in
+   formula position rewritten into connectives. A `match` on constructors becomes
+   `∧ ∀x̄. s = C x̄ ==> φ` or `∨ ∃x̄. s = C x̄ /\ φ`, chosen so that the field quantifier is
+   effectively existential (Skolemized to ground constants) unless the `match` is
+   [under_universal] (inside a quantifier that is effectively universal at [pol]), where
+   it is effectively universal and merges with that quantifier: the rewrite never adds
+   a `∀∃` alternation, nor a universal (say over `Int`) the user did not write. *)
+val eliminate : ctx -> ?under_universal:bool -> polarity -> Ast.term -> Ast.term
 
 (* [eliminate_vc ctx vc]: [eliminate] on the VC's hypotheses, goal and axioms (the
    `assume`d formulas are among the axioms). *)

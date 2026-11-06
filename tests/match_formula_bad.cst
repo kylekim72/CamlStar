@@ -33,10 +33,11 @@ let pred_if_bad n = match n with
   | Z -> ()
   | S m -> ()
 
-(* the refinement is false at S m *)
+(* the refinement is false at S m (the `Z` arm returns `n`, as in match_formula.cst's
+   case 3, so that only the false arm fails) *)
 val pred3 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = n}
 let pred3 n = match n with
-  | Z -> Z
+  | Z -> n
   | S m -> m
 
 (* false under the quantifier *)

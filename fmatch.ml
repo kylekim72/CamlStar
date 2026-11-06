@@ -38,11 +38,19 @@ let lookup_ctor (ctx : ctx) (c : string) : ctor_info option = Hashtbl.find_opt c
    formulas are pure, so this is sound, and it is how every `if` arrives (`mk_if` binds
    a non-variable condition, `let s = c in match s with true -> … | false -> …`). A
    `let rec` or an `and` group stays (B9 rejects it). *)
-let rec eliminate (ctx : ctx) (phi : term) : term =
+type polarity = Pos | Neg
+
+(* [elim ctx pol univ phi]: [phi] sits at polarity [pol] (Pos: asserted as is, a
+   hypothesis or an axiom; Neg: under the query's negation, the goal), and [univ] says
+   whether an enclosing quantifier is effectively universal (a user `∀` at Pos, a user
+   `∃` at Neg). Only B6 depends on them. *)
+let rec elim (ctx : ctx) (pol : polarity) (univ : bool) (phi : term) : term =
   match phi with
   | Tm_let ({ lb_rec = false; lbs = [ lb ] }, body) ->
-    eliminate ctx (Subst.subst_term [ (lb.lb_name, lb.lb_def) ] body)
-  | Tm_match (s, brs) when is_const_match brs -> const_match ctx s brs
+    elim ctx pol univ (Subst.subst_term [ (lb.lb_name, lb.lb_def) ] body)
+  | Tm_match (s, brs) when is_const_match brs -> const_match ctx pol univ s brs
+  | Tm_match (s, brs) ->
+    (match ctor_match ctx pol univ s brs with Some f -> f | None -> phi)
   | _ -> phi
 
 (* B5: a `match` whose arms are constants (`true`/`false`, an `int`, a `string`) and at
@@ -59,7 +67,9 @@ and is_const_match (brs : branch list) : bool =
   List.for_all (fun br -> br.br_when = None
                           && (match br.br_pat with P_cons _ -> false | _ -> true)) brs
 
-and const_match (ctx : ctx) (s : term) (brs : branch list) : term =
+and const_match (ctx : ctx) (pol : polarity) (univ : bool) (s : term) (brs : branch list)
+  : term =
+  let eliminate ctx body = elim ctx pol univ body in
   let cond k = match k with
     | C_bool true -> s
     | C_bool false -> mk_not s
@@ -81,7 +91,69 @@ and const_match (ctx : ctx) (s : term) (brs : branch list) : term =
        | P_cons _ -> assert false) in
   conj (go [] brs)
 
+(* B6: a `match` on a datatype's constructors (no `when` guard, flat sub-patterns: the
+   parser compiles nested patterns away). Default arms are first expanded into
+   constructor arms by [Exhaust.expand]; a repeated constructor is unreachable and
+   dropped. Each arm `C x̄ -> φ` is then, with the field sorts T̄ from the table, one of
+     ∧ form   ∀x̄:T̄. s = C x̄ ==> φ    (arms conjoined)
+     ∨ form   ∃x̄:T̄. s = C x̄ /\ φ     (arms disjoined; a constructor no arm names gets
+                                        `∃ȳ. s = C ȳ`, i.e. body `true`, as in the ∧ form)
+   Both mean the `match` on every value that is a constructor (a real value always is),
+   so either is sound anywhere; the choice keeps the quantifier inside the decidable
+   fragment. The arm's quantifier must not become a universal the user did not write:
+   - no enclosing universal: make it effectively existential, so it Skolemizes to ground
+     constants: the ∨ form at Pos, the ∧ form at Neg (the negation turns its ∀ into ∃);
+   - under an effective universal: make it effectively universal, merging with the
+     user's quantifier, because an existential there is a Skolem *function* (a ∀∃
+     alternation, a new sort edge): the ∧ form at Pos, the ∨ form at Neg.
+   Hence the ∨ form exactly when [pol = Pos] differs from [univ]. A new `∀x:Int` (a
+   constructor with an `int` field: EPR + quantified LIA) therefore appears only inside
+   a universal the user wrote. [None] for what B9 reports instead: a `when` guard, a
+   nested sub-pattern, an unknown constructor, a polymorphic datatype (its field sorts
+   mention `'a`, which a VC does not instantiate). *)
+and ctor_match (ctx : ctx) (pol : polarity) (univ : bool) (s : term) (brs : branch list)
+  : term option =
+  let first_ctor = List.find_map (fun br -> match br.br_pat with
+    | P_cons (c, _) -> Some c.bname | _ -> None) brs in
+  match Option.bind first_ctor (lookup_ctor ctx) with
+  | None -> None
+  | Some ci when ci.ci_poly || List.exists (fun br -> br.br_when <> None) brs -> None
+  | Some ci ->
+    let flat = function P_var x | P_wild x -> Some x | _ -> None in
+    let arms = List.map (fun br -> match br.br_pat with
+      | P_cons (c, subs) ->
+        let xs = List.filter_map flat subs in
+        if List.length xs = List.length subs then Some (c.bname, xs, br.br_body) else None
+      | _ -> None) (Exhaust.expand ci.ci_siblings s brs) in
+    if List.mem None arms then None
+    else
+      let arms = List.fold_left (fun acc a -> match a with
+        | Some (c, xs, b) when not (List.exists (fun (c', _, _) -> c' = c) acc) -> acc @ [ (c, xs, b) ]
+        | _ -> acc) [] arms in
+      let exists_form = (pol = Pos) <> univ in
+      let arms =
+        if not exists_form then arms
+        else arms @ List.filter_map (fun ((c : lid), n) ->
+            if List.exists (fun (c', _, _) -> c' = c.bname) arms then None
+            else Some (c.bname, List.init n (fun _ -> fresh_var "_"), mk_true)) ci.ci_siblings in
+      let arm (c, xs, body) =
+        let fields = match lookup_ctor ctx c with Some ci -> ci.ci_fields | None -> [] in
+        let eq = mk_eq s (mk_app (Tm_fvar (lid_of_str c)) (List.map (fun x -> Tm_var x) xs)) in
+        let body = elim ctx pol univ body in
+        if exists_form then
+          let core = (match body with Tm_const (C_bool true) -> eq | _ -> mk_and eq body) in
+          List.fold_right2 (fun x ty acc -> mk_exists x (Some ty) acc) xs fields core
+        else
+          List.fold_right2 (fun x ty acc -> mk_forall x (Some ty) acc) xs fields (mk_imp eq body) in
+      let join op = function [] -> mk_true | a :: rest -> List.fold_left op a rest in
+      Some (join (if exists_form then mk_or else mk_and) (List.map arm arms))
+
+let eliminate (ctx : ctx) ?(under_universal = false) (pol : polarity) (phi : term) : term =
+  elim ctx pol under_universal phi
+
+(* A VC is refuted as `axioms /\ hyps /\ ~goal`: its hypotheses and axioms are at Pos, its
+   goal at Neg, none under a quantifier. *)
 let eliminate_vc (ctx : ctx) (vc : Vc.t) : Vc.t =
-  { vc with Vc.hyps = List.map (eliminate ctx) vc.Vc.hyps;
-            goal = eliminate ctx vc.Vc.goal;
-            axioms = List.map (eliminate ctx) vc.Vc.axioms }
+  { vc with Vc.hyps = List.map (eliminate ctx Pos) vc.Vc.hyps;
+            goal = eliminate ctx Neg vc.Vc.goal;
+            axioms = List.map (eliminate ctx Pos) vc.Vc.axioms }
