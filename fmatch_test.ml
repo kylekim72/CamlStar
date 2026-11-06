@@ -45,6 +45,49 @@ let plus_s a b = ()
       (same vc'.Vc.axioms vc.Vc.axioms && vc.Vc.axioms <> []) "axioms changed or missing")
     vcs
 
+(* ===== B3: the constructor table ===== *)
+
+let () =
+  print_endline "constructor table:";
+  let m, _ = vcs_of {|
+module Ctors
+type nat = | Z : nat | S : nat -> nat
+type nlist = | NNil : nlist | NCons : nat -> nlist -> nlist
+type colour = | Red : colour | Green : colour | Blue : colour
+type list 'a = | Nil : list 'a | Cons : 'a -> list 'a -> list 'a
+|} in
+  let ctx = Fmatch.ctx_of_module m in
+  let sibs ci = String.concat "; " (List.map (fun (l, n) -> Printf.sprintf "%s/%d" l.bname n)
+                                      ci.Fmatch.ci_siblings) in
+  let fields ci = String.concat "; " (List.map string_of_typ ci.Fmatch.ci_fields) in
+  let base_name ty = match ty with
+    | T_refine { rbase = B_app (l, _); _ } -> l.bname
+    | T_refine { rbase = B_var tv; _ } -> "'" ^ tv.tvname
+    | _ -> "?" in
+  let expect name c ~datatype ~siblings ~field_bases ~poly =
+    match Fmatch.lookup_ctor ctx c with
+    | None -> check_bool name false (c ^ " not found")
+    | Some ci ->
+      let got_fields = List.map base_name ci.Fmatch.ci_fields in
+      check_bool name
+        (ci.Fmatch.ci_datatype = datatype && sibs ci = siblings
+         && got_fields = field_bases && ci.Fmatch.ci_poly = poly)
+        (Printf.sprintf "datatype %s, siblings [%s], fields [%s], poly %b"
+           ci.Fmatch.ci_datatype (sibs ci) (fields ci) ci.Fmatch.ci_poly) in
+  expect "S: recursive datatype, one field" "S"
+    ~datatype:"nat" ~siblings:"Z/0; S/1" ~field_bases:[ "nat" ] ~poly:false;
+  expect "Z: nullary, same siblings" "Z"
+    ~datatype:"nat" ~siblings:"Z/0; S/1" ~field_bases:[] ~poly:false;
+  expect "NCons: two fields, in order" "NCons"
+    ~datatype:"nlist" ~siblings:"NNil/0; NCons/2" ~field_bases:[ "nat"; "nlist" ] ~poly:false;
+  expect "Green: an enumeration, three siblings" "Green"
+    ~datatype:"colour" ~siblings:"Red/0; Green/0; Blue/0" ~field_bases:[] ~poly:false;
+  expect "Cons: polymorphic, a field of type 'a" "Cons"
+    ~datatype:"list" ~siblings:"Nil/0; Cons/2" ~field_bases:[ "'a"; "list" ] ~poly:true;
+  check_bool "not a constructor: none" (Fmatch.lookup_ctor ctx "len" = None) "found";
+  check_bool "true is not in the table (booleans are constants, B5)"
+    (Fmatch.lookup_ctor ctx "true" = None) "found"
+
 let () =
   if !failures > 0 then begin
     Printf.printf "%d failure(s)\n" !failures;
