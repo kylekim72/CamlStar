@@ -51,7 +51,55 @@ let rec elim (ctx : ctx) (pol : polarity) (univ : bool) (phi : term) : term =
   | Tm_match (s, brs) when is_const_match brs -> const_match ctx pol univ s brs
   | Tm_match (s, brs) ->
     (match ctor_match ctx pol univ s brs with Some f -> f | None -> phi)
+  | _ when is_atom phi ->
+    (match split phi with
+     | Some (Tm_let ({ lb_rec = false; lbs = [ lb ] }, b), hole) ->
+       elim ctx pol univ (hole (Subst.subst_term [ (lb.lb_name, lb.lb_def) ] b))
+     | Some (Tm_match (s, brs), hole) ->
+       elim ctx pol univ (Tm_match (s, List.map (fun br -> { br with br_body = hole br.br_body }) brs))
+     | _ -> phi)
   | _ -> phi
+
+(* B7: an atom (a predicate application, an equality: anything but a connective or a
+   quantifier, which B8 descends into) may contain a `match` or a `let` in a term
+   position, `S (match n with …) = …`. The outermost leftmost one is moved out, the
+   atom's context copied into each arm:
+     P(…, match s with p_i -> e_i, …)  ~>  match s with p_i -> P(…, e_i, …)
+     P(…, let x = e in b, …)           ~>  P(…, b[x := e], …)
+   and the result, now a `match` in formula position, goes through B5/B6 at the same
+   polarity (terms are pure, so the move is sound). Outermost first, so the lifted
+   scrutinee mentions no variable bound inside the atom. The `match` is freshened
+   before it is moved: B4 may have duplicated it, and the copies must not share
+   pattern binders. Lambdas are not entered. The formula counterpart of 53a's
+   `lift-match` for definition bodies. *)
+and is_atom (phi : term) : bool =
+  match phi with
+  | Tm_quant _ -> false
+  | Tm_app _ ->
+    (match fst (spine phi) with
+     | Tm_fvar l -> not (Smtlib.is_connective l.bname)
+     | _ -> true)
+  | _ -> true
+
+and spine (t : term) : term * term list =
+  let rec go t args = match t with Tm_app (f, a) -> go f (a :: args) | h -> (h, args) in
+  go t []
+
+(* the outermost leftmost `match` or `let` in a term position of [t], and the context
+   around it as a function of what fills the hole *)
+and split (t : term) : (term * (term -> term)) option =
+  match t with
+  | Tm_match _ | Tm_let _ -> Some (Subst.freshen_term t, fun h -> h)
+  | Tm_app (f, a) ->
+    (match split f with
+     | Some (m, hole) -> Some (m, fun h -> Tm_app (hole h, a))
+     | None ->
+       (match split a with
+        | Some (m, hole) -> Some (m, fun h -> Tm_app (f, hole h))
+        | None -> None))
+  | Tm_ascribed (e, ty) ->
+    Option.map (fun (m, hole) -> (m, fun h -> Tm_ascribed (hole h, ty))) (split e)
+  | Tm_var _ | Tm_fvar _ | Tm_const _ | Tm_abs _ | Tm_quant _ -> None
 
 (* B5: a `match` whose arms are constants (`true`/`false`, an `int`, a `string`) and at
    most one default arm (`_` or a variable), without `when` guards (B9). The arms are

@@ -292,6 +292,74 @@ type list 'a = | Nil : list 'a | Cons : 'a -> list 'a -> list 'a
                                  arm (pc "S" [ P_var m ]) (p "Q" []) ]) in
   check "a when guard: unchanged (B9)" (neg guarded) guarded
 
+(* ===== B7: a `match` or `let` inside an atom ===== *)
+
+(* does a `match` or `let` remain anywhere in [t]? *)
+let rec has_match_or_let (t : term) : bool =
+  match t with
+  | Tm_match _ | Tm_let _ -> true
+  | Tm_app (f, a) -> has_match_or_let f || has_match_or_let a
+  | Tm_quant q -> has_match_or_let q.qbody
+  | Tm_abs a -> has_match_or_let a.xbody
+  | Tm_ascribed (e, _) -> has_match_or_let e
+  | Tm_var _ | Tm_fvar _ | Tm_const _ -> false
+
+let () =
+  print_endline "lifting out of an atom:";
+  let m0, _ = vcs_of {|
+module Atoms
+type nat = | Z : nat | S : nat -> nat
+|} in
+  let ctx = Fmatch.ctx_of_module m0 in
+  let neg = Fmatch.eliminate ctx Fmatch.Neg and pos = Fmatch.eliminate ctx Fmatch.Pos in
+  let nat = Some (mk_base (B_app (lid_of_str "nat", []))) in
+  let n = fresh_var "n" and m = fresh_var "m" and k = fresh_var "k" and x = fresh_var "x"
+  and y = fresh_var "y" and a = fresh_var "a" and c = fresh_var "c" and s = fresh_var "s" in
+  let pc name subs = P_cons (lid_of_str name, subs) in
+  let z = fv "Z" and s_ t = app (fv "S") [ t ] in
+  let pred_n = Tm_match (v n, [ arm (pc "Z" []) z; arm (pc "S" [ P_var m ]) (v m) ]) in
+
+  (* case 5's shape: S (match n with Z -> Z | S m -> m) = k *)
+  let atom = mk_eq (s_ pred_n) (v k) in
+  check "goal: lifted, then the ∧ form"
+    (neg atom)
+    (mk_and (mk_imp (mk_eq (v n) z) (mk_eq (s_ z) (v k)))
+       (mk_forall m nat (mk_imp (mk_eq (v n) (s_ (v m))) (mk_eq (s_ (v m)) (v k)))));
+  check "hypothesis: lifted, then the ∨ form"
+    (pos atom)
+    (mk_or (mk_and (mk_eq (v n) z) (mk_eq (s_ z) (v k)))
+       (mk_exists m nat (mk_and (mk_eq (v n) (s_ (v m))) (mk_eq (s_ (v m)) (v k)))));
+
+  (* a let in a term position is substituted: le (let a = S x in a) y  ~>  le (S x) y *)
+  check "let inside an atom"
+    (neg (app (fv "le") [ let1 a (s_ (v x)) (v a); v y ]))
+    (app (fv "le") [ s_ (v x); v y ]);
+
+  (* an if inside an atom (let s = c in match s …): f (if c then x else y) = k
+     ~>  (c ==> f x = k) /\ (~c ==> f y = k) *)
+  let if_cy = let1 s (v c) (Tm_match (v s, [ arm (P_const (C_bool true)) (v x);
+                                             arm (P_const (C_bool false)) (v y) ])) in
+  check "if inside an atom"
+    (neg (mk_eq (app (fv "f") [ if_cy ]) (v k)))
+    (mk_and (mk_imp (v c) (mk_eq (app (fv "f") [ v x ]) (v k)))
+       (mk_imp (mk_not (v c)) (mk_eq (app (fv "f") [ v y ]) (v k))));
+
+  (* case 5 in full, a match on each side: nothing of either remains *)
+  let rhs = Tm_match (v n, [ arm (pc "Z" []) (s_ z); arm (pc "S" [ P_var (fresh_var "m") ]) (v n) ]) in
+  let both = neg (mk_eq (s_ pred_n) rhs) in
+  check_bool "two matches in one atom: both lifted" (not (has_match_or_let both))
+    (string_of_term both);
+
+  (* a match duplicated by B4's substitution (let a = match … in a = a): the copies are
+     freshened when lifted, and nothing remains *)
+  let dup = neg (let1 a pred_n (mk_eq (v a) (v a))) in
+  check_bool "a match duplicated by a let: lifted, nothing remains" (not (has_match_or_let dup))
+    (string_of_term dup);
+
+  (* a connective is not an atom: B8 descends into it, B7 leaves it *)
+  let conj = mk_and (v c) (mk_eq (s_ pred_n) (v k)) in
+  check "a conjunction: unchanged (B8)" (neg conj) conj
+
 let () =
   if !failures > 0 then begin
     Printf.printf "%d failure(s)\n" !failures;

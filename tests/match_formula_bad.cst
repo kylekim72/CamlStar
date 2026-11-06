@@ -40,6 +40,14 @@ let pred3 n = match n with
   | Z -> n
   | S m -> m
 
+(* a match inside an atom (match_formula.cst's case 5), false at S m: the right side is
+   m, but S (pred n) = S m there *)
+val succ_pred_bad : n:nat ->
+  Lemma(ensures S (match n with | Z -> Z | S m -> m) = (match n with | Z -> S Z | S m -> m))
+let succ_pred_bad n = match n with
+  | Z -> ()
+  | S m -> ()
+
 (* false under the quantifier *)
 val all_pred_bad : n:nat ->
   Lemma(ensures forall (k:nat). (match k with | Z -> pred k = Z | S j -> pred k = k))
