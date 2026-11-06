@@ -1,0 +1,55 @@
+module MatchFormulaBad
+
+(* Negative control for tests/match_formula.cst (todo item 53b): the same shapes with
+   one arm made false. Expected after 53b: every lemma fails (saturated), none is
+   unknown, an error or a crash; the `val`-refined definition fails at its arm. Today
+   the file dies in ANF like the positive one. *)
+
+type nat =
+  | Z : nat
+  | S : nat -> nat
+
+type nlist =
+  | NNil : nlist
+  | NCons : nat -> nlist -> nlist
+
+let pred (n:nat) = match n with
+  | Z -> Z
+  | S m -> m
+
+let rec len (l:nlist) = match l with
+  | NNil -> Z
+  | NCons x r -> S (len r)
+
+(* false at Z *)
+val pred_spec_bad : n:nat -> Lemma(ensures (match n with | Z -> pred n = S Z | S m -> pred n = m))
+let pred_spec_bad n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* false in the else branch *)
+val pred_if_bad : n:nat -> Lemma(ensures (if n = Z then pred n = Z else pred n = n))
+let pred_if_bad n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* the refinement is false at S m *)
+val pred3 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = n}
+let pred3 n = match n with
+  | Z -> Z
+  | S m -> m
+
+(* false under the quantifier *)
+val all_pred_bad : n:nat ->
+  Lemma(ensures forall (k:nat). (match k with | Z -> pred k = Z | S j -> pred k = k))
+let all_pred_bad n = ()
+
+(* the default arm is false *)
+val len_spec_bad : l:nlist -> Lemma(ensures (match l with | NNil -> len l = Z | _ -> len l = Z))
+let len_spec_bad l = match l with
+  | NNil -> ()
+  | NCons x r -> ()
+
+(* the constant arm is false *)
+val int_case_bad : n:int -> Lemma(ensures (match n with | 0 -> n = 1 | _ -> n <> 0))
+let int_case_bad n = ()

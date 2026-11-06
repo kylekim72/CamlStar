@@ -1,0 +1,80 @@
+module MatchFormula
+
+(* Regression test for todo item 53b: a `match` or an `if` in formula position (an
+   `ensures`, a refinement, an `assert`, a hypothesis from a lemma call). Each is valid
+   F*. The pass under test rewrites
+     match s with C x -> φ | D -> ψ   into   (∀x. s = C x ==> φ) /\ (s = D ==> ψ)
+     if c then φ else ψ               into   (c ==> φ) /\ (~c ==> ψ)
+   before ANF. Expected after 53b: every obligation verifies. Today every case dies in
+   ANF (`Fatal error: exception Failure("anf: unexpected node in formula position")`,
+   or `in value position` for a `match` inside an atom); see each case. The false
+   variants are tests/match_formula_bad.cst. *)
+
+type nat =
+  | Z : nat
+  | S : nat -> nat
+
+type nlist =
+  | NNil : nlist
+  | NCons : nat -> nlist -> nlist
+
+let pred (n:nat) = match n with
+  | Z -> Z
+  | S m -> m
+
+let rec len (l:nlist) = match l with
+  | NNil -> Z
+  | NCons x r -> S (len r)
+
+(* 1. a `match` in an `ensures` *)
+val pred_spec : n:nat -> Lemma(ensures (match n with | Z -> pred n = Z | S m -> pred n = m))
+let pred_spec n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* 2. an `if` in an `ensures` *)
+val pred_if : n:nat -> Lemma(ensures (if n = Z then pred n = Z else S (pred n) = n))
+let pred_if n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* 3. a `match` in a `val` refinement: the definition's obligation has it as its goal *)
+val pred2 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = m}
+let pred2 n = match n with
+  | Z -> Z
+  | S m -> m
+
+(* 4. the same `match` as a hypothesis: the postcondition of the call to pred_spec *)
+val pred_succ : m:nat -> Lemma(ensures pred (S m) = m)
+let pred_succ m = pred_spec (S m)
+
+(* 5. a `match` inside an atom (an argument of `S` and of `=`) *)
+val succ_pred : n:nat ->
+  Lemma(ensures S (match n with | Z -> Z | S m -> m) = (match n with | Z -> S Z | S m -> n))
+let succ_pred n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* 6. a `match` under a quantifier *)
+val all_pred : n:nat ->
+  Lemma(ensures forall (k:nat). (match k with | Z -> pred k = Z | S j -> pred k = j))
+let all_pred n = ()
+
+(* 7. a default arm *)
+val len_spec : l:nlist -> Lemma(ensures (match l with | NNil -> len l = Z | _ -> ~ (len l = Z)))
+let len_spec l = match l with
+  | NNil -> ()
+  | NCons x r -> ()
+
+(* 8. an `if` inside a conjunction *)
+val pred_conj : n:nat -> Lemma(ensures pred (S n) = n /\ (if n = Z then pred n = Z else true))
+let pred_conj n = match n with
+  | Z -> ()
+  | S m -> ()
+
+(* 9. a `match` in an `assert` *)
+let assert_match = assert (match S Z with | Z -> false | S m -> m = Z)
+
+(* 10. an `int` constant pattern, with a default arm *)
+val int_case : n:int -> Lemma(ensures (match n with | 0 -> n + 1 = 1 | _ -> n <> 0))
+let int_case n = ()
