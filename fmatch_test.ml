@@ -356,9 +356,66 @@ type nat = | Z : nat | S : nat -> nat
   check_bool "a match duplicated by a let: lifted, nothing remains" (not (has_match_or_let dup))
     (string_of_term dup);
 
-  (* a connective is not an atom: B8 descends into it, B7 leaves it *)
-  let conj = mk_and (v c) (mk_eq (s_ pred_n) (v k)) in
-  check "a conjunction: unchanged (B8)" (neg conj) conj
+  (* a connective is not an atom: B7 leaves it; B8 descends into it (next section) *)
+  ignore (mk_and (v c) (mk_eq (s_ pred_n) (v k)))
+
+(* ===== B8: the whole formula, polarity through connectives and quantifiers ===== *)
+
+let () =
+  print_endline "the whole formula:";
+  let m0, _ = vcs_of {|
+module Whole
+type nat = | Z : nat | S : nat -> nat
+|} in
+  let ctx = Fmatch.ctx_of_module m0 in
+  let neg = Fmatch.eliminate ctx Fmatch.Neg and pos = Fmatch.eliminate ctx Fmatch.Pos in
+  let nat = Some (mk_base (B_app (lid_of_str "nat", []))) in
+  let n = fresh_var "n" and m = fresh_var "m" and k = fresh_var "k" and a = fresh_var "a" in
+  let pc name subs = P_cons (lid_of_str name, subs) in
+  let z = fv "Z" and s_ t = app (fv "S") [ t ] in
+  let p name args = app (fv name) args in
+  (* match t with Z -> P t | S m -> Q m, and its two forms *)
+  let mt t = Tm_match (t, [ arm (pc "Z" []) (p "P" [ t ]); arm (pc "S" [ P_var m ]) (p "Q" [ v m ]) ]) in
+  let and_f t = mk_and (mk_imp (mk_eq t z) (p "P" [ t ]))
+                  (mk_forall m nat (mk_imp (mk_eq t (s_ (v m))) (p "Q" [ v m ]))) in
+  let or_f t = mk_or (mk_and (mk_eq t z) (p "P" [ t ]))
+                 (mk_exists m nat (mk_and (mk_eq t (s_ (v m))) (p "Q" [ v m ]))) in
+  let av = p "A" [] in
+
+  (* /\ and \/ keep the polarity *)
+  check "goal: A /\\ match  ~>  A /\\ (∧ form)" (neg (mk_and av (mt (v n)))) (mk_and av (and_f (v n)));
+  check "hypothesis: A \\/ match  ~>  A \\/ (∨ form)" (pos (mk_or av (mt (v n)))) (mk_or av (or_f (v n)));
+  (* ~ flips it *)
+  check "goal: ~match  ~>  ~(∨ form)" (neg (mk_not (mt (v n)))) (mk_not (or_f (v n)));
+  (* the left side of ==> is flipped, the right kept *)
+  check "goal: match ==> match  ~>  (∨ form) ==> (∧ form)"
+    (neg (mk_imp (mt (v n)) (mt (v a)))) (mk_imp (or_f (v n)) (and_f (v a)));
+
+  (* quantifiers: effectively universal (∀ at Pos, ∃ at Neg) sets under_universal *)
+  check "goal: ∀k. match k  ~>  ∀k. (∧ form) (∃ once negated: ground)"
+    (neg (mk_forall k nat (mt (v k)))) (mk_forall k nat (and_f (v k)));
+  check "hypothesis: ∀k. match k  ~>  ∀k. (∧ form) (merged, no ∀∃)"
+    (pos (mk_forall k nat (mt (v k)))) (mk_forall k nat (and_f (v k)));
+  check "goal: ∃k. match k  ~>  ∃k. (∨ form) (∀ once negated: merged)"
+    (neg (mk_exists k nat (mt (v k)))) (mk_exists k nat (or_f (v k)));
+  check "hypothesis: ∃k. match k  ~>  ∃k. (∨ form) (ground)"
+    (pos (mk_exists k nat (mt (v k)))) (mk_exists k nat (or_f (v k)));
+  (* the polarity at the quantifier counts, not at the top: ~∀ in a goal is a ∀ at Pos *)
+  check "goal: ~(∀k. match k)  ~>  ~(∀k. (∧ form))"
+    (neg (mk_not (mk_forall k nat (mt (v k))))) (mk_not (mk_forall k nat (and_f (v k))));
+
+  (* <==> with a match: split into both implications, each copy in its own polarity *)
+  check "goal: A <==> match  ~>  (A ==> ∧ form) /\\ (∨ form ==> A)"
+    (neg (app (Tm_fvar iff_lid) [ av; mt (v n) ]))
+    (mk_and (mk_imp av (and_f (v n))) (mk_imp (or_f (v n)) av));
+  let plain_iff = app (Tm_fvar iff_lid) [ av; p "B" [] ] in
+  check "<==> without a match: unchanged" (neg plain_iff) plain_iff;
+
+  (* an if inside a conjunction (match_formula.cst's case 8) *)
+  check_bool "an if inside /\\: nothing remains"
+    (not (has_match_or_let (neg (mk_and av (let1 a (p "c" []) (Tm_match (v a,
+       [ arm (P_const (C_bool true)) (p "P" []); arm (P_const (C_bool false)) mk_true ])))))))
+    "a match or let remains"
 
 let () =
   if !failures > 0 then begin

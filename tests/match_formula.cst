@@ -2,13 +2,15 @@ module MatchFormula
 
 (* Regression test for todo item 53b: a `match` or an `if` in formula position (an
    `ensures`, a refinement, an `assert`, a hypothesis from a lemma call). Each is valid
-   F*. The pass under test rewrites
+   F*. The pass under test (fmatch.ml) rewrites, before ANF,
      match s with C x -> φ | D -> ψ   into   (∀x. s = C x ==> φ) /\ (s = D ==> ψ)
+                                      or     (∃x. s = C x /\ φ) \/ (s = D /\ φ)
      if c then φ else ψ               into   (c ==> φ) /\ (~c ==> ψ)
-   before ANF. Expected after 53b: every obligation verifies. Today every case dies in
-   ANF (`Fatal error: exception Failure("anf: unexpected node in formula position")`,
-   or `in value position` for a `match` inside an atom); see each case. The false
-   variants are tests/match_formula_bad.cst. *)
+   the constructor form chosen by polarity so that no universal the user did not write
+   is added. Every obligation verifies (16/16), with no hint; run by
+   strip_and_reprove.sh. Before the pass every case died in ANF (`anf: unexpected node
+   in formula position`, or `in value position` for case 5). The false variants are
+   tests/match_formula_bad.cst. *)
 
 type nat =
   | Z : nat

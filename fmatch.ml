@@ -51,6 +51,10 @@ let rec elim (ctx : ctx) (pol : polarity) (univ : bool) (phi : term) : term =
   | Tm_match (s, brs) when is_const_match brs -> const_match ctx pol univ s brs
   | Tm_match (s, brs) ->
     (match ctor_match ctx pol univ s brs with Some f -> f | None -> phi)
+  | Tm_quant q ->
+    let universal = (q.qk = Forall) = (pol = Pos) in
+    Tm_quant { q with qbody = elim ctx pol (univ || universal) q.qbody }
+  | Tm_app _ when not (is_atom phi) -> connective ctx pol univ phi
   | _ when is_atom phi ->
     (match split phi with
      | Some (Tm_let ({ lb_rec = false; lbs = [ lb ] }, b), hole) ->
@@ -59,6 +63,33 @@ let rec elim (ctx : ctx) (pol : polarity) (univ : bool) (phi : term) : term =
        elim ctx pol univ (Tm_match (s, List.map (fun br -> { br with br_body = hole br.br_body }) brs))
      | _ -> phi)
   | _ -> phi
+
+(* B8: the whole formula. A quantifier is entered with [univ] set when it is
+   effectively universal (a `∀` at Pos, an `∃` at Neg, which the negation turns into a
+   `∀`); a connective's operands get their polarity: `/\` and `\/` keep it, `~` and the
+   left side of `==>` flip it. An operand of `<==>` has both polarities, so when one
+   contains a `match` or `let` the `<==>` becomes `(a ==> b) /\ (b ==> a)`, in which
+   each copy has one polarity and gets the form B6 chooses for it; without one it is
+   left as it is. *)
+and connective (ctx : ctx) (pol : polarity) (univ : bool) (phi : term) : term =
+  let flip = function Pos -> Neg | Neg -> Pos in
+  let el p t = elim ctx p univ t in
+  match spine phi with
+  | (Tm_fvar l, [ a; b ]) when l.bname = and_lid.bname -> mk_and (el pol a) (el pol b)
+  | (Tm_fvar l, [ a; b ]) when l.bname = or_lid.bname -> mk_or (el pol a) (el pol b)
+  | (Tm_fvar l, [ a; b ]) when l.bname = imp_lid.bname -> mk_imp (el (flip pol) a) (el pol b)
+  | (Tm_fvar l, [ a ]) when l.bname = not_lid.bname -> mk_not (el (flip pol) a)
+  | (Tm_fvar l, [ a; b ]) when l.bname = iff_lid.bname && (mentions_match a || mentions_match b) ->
+    el pol (mk_and (mk_imp a b) (mk_imp b a))
+  | _ -> phi
+
+and mentions_match (t : term) : bool =
+  match t with
+  | Tm_match _ | Tm_let _ -> true
+  | Tm_app (f, a) -> mentions_match f || mentions_match a
+  | Tm_quant q -> mentions_match q.qbody
+  | Tm_ascribed (e, _) -> mentions_match e
+  | Tm_var _ | Tm_fvar _ | Tm_const _ | Tm_abs _ -> false
 
 (* B7: an atom (a predicate application, an equality: anything but a connective or a
    quantifier, which B8 descends into) may contain a `match` or a `let` in a term

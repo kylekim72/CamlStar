@@ -1,9 +1,9 @@
 module MatchFormulaBad
 
 (* Negative control for tests/match_formula.cst (todo item 53b): the same shapes with
-   one arm made false. Expected after 53b: every lemma fails (saturated), none is
-   unknown, an error or a crash; the `val`-refined definition fails at its arm. Today
-   the file dies in ANF like the positive one. *)
+   one arm made false. Each of the seven lemmas fails (saturated) exactly at its false
+   branch and nowhere else, none is unknown, an error or a crash: 5 verified (the true
+   branches), 7 failed, 12 VCs. Not run by strip_and_reprove.sh. *)
 
 type nat =
   | Z : nat
