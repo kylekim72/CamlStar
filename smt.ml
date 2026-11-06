@@ -225,6 +225,7 @@ let solver_calls () = !calls
 let solve_module ?dump_dir ?(cegqi = true) ?(fuel = 3) ?(trace = false)
     ?(timeout_ms = 10000) (m : modul) (vcs : Vc.t list) : (Vc.t * verdict) list =
   let ret_sort = make_ret_sort m in
+  let fctx = Fmatch.ctx_of_module m in
   calls := 0;
   List.mapi
     (fun i vc0 ->
@@ -268,5 +269,7 @@ let solve_module ?dump_dir ?(cegqi = true) ?(fuel = 3) ?(trace = false)
               go (round + 1) { vc with Vc.instantiations = vc.Vc.instantiations @ cands }
             end
       in
-      go 0 vc0)
+      (* `match`/`if` in formulas rewritten once, before the first query, so the
+         query, CEGQI and the countermodel all see the same VC *)
+      go 0 (Fmatch.eliminate_vc fctx vc0))
     vcs
