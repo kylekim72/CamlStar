@@ -116,15 +116,79 @@ let () =
     (el (let1 a (app (fv "S") [ v x ]) (let1 b (app (fv "S") [ v a ]) (mk_eq (v b) ssx))))
     (mk_eq ssx ssx);
 
-  (* the shape of an `if` (mk_if): the let goes, the condition becomes the scrutinee;
-     the `match` itself stays until B5 *)
-  let ifm sc = Tm_match (sc, [ arm (P_const (C_bool true)) (mk_eq (v x) (v y));
-                               arm (P_const (C_bool false)) mk_true ]) in
-  check "the shape of an if: the let goes" (el (let1 s le_xy (ifm (v s)))) (ifm le_xy);
+  (* the let's variable used twice: both occurrences get the definition (the `if` shape,
+     `let s = c in match s …`, is B5's first test) *)
+  check "a variable used twice" (el (let1 s le_xy (mk_and (v s) (v s)))) (mk_and le_xy le_xy);
 
   (* stays: a let rec (rejected at B9) *)
   let recl = let1 ~rec_:true s le_xy (v s) in
   check "a let rec stays" (el recl) recl
+
+(* ===== B5: constant patterns, `if` included ===== *)
+
+let () =
+  print_endline "constant patterns:";
+  let ctx = Fmatch.ctx_of_module (fst (vcs_of "module E\n")) in
+  let el = Fmatch.eliminate ctx in
+  let x = fresh_var "x" and y = fresh_var "y" and s = fresh_var "s" and n = fresh_var "n"
+  and m = fresh_var "m" and c = fresh_var "c" and d = fresh_var "d" in
+  let p name = app (fv name) [ v x ] in                  (* formula placeholders *)
+  let int k = Tm_const (C_int k) and tt = P_const (C_bool true) and ff = P_const (C_bool false) in
+  let ifm sc a b = Tm_match (sc, [ arm tt a; arm ff b ]) in
+  let le_xy = app (fv "le") [ v x; v y ] in
+
+  (* an `if` as it arrives: let s = le x y in match s with true -> φ | false -> ψ
+     ~>  (le x y ==> φ) /\ (~(le x y) ==> ψ) *)
+  check "if: (c ==> φ) /\\ (~c ==> ψ)"
+    (el (let1 s le_xy (ifm (v s) (p "phi") (p "psi"))))
+    (mk_and (mk_imp le_xy (p "phi")) (mk_imp (mk_not le_xy) (p "psi")));
+
+  (* bool with a default arm *)
+  check "bool, default arm"
+    (el (Tm_match (v c, [ arm tt (p "phi"); arm (P_wild (fresh_var "_")) (p "psi") ])))
+    (mk_and (mk_imp (v c) (p "phi")) (mk_imp (mk_not (v c)) (p "psi")));
+
+  (* int: two constants and a default
+     ~>  (n = 0 ==> φ) /\ (n = 1 ==> χ) /\ (~(n = 0) /\ ~(n = 1) ==> ψ) *)
+  check "int, two constants and a default"
+    (el (Tm_match (v n, [ arm (P_const (C_int 0)) (p "phi"); arm (P_const (C_int 1)) (p "chi");
+                          arm (P_wild (fresh_var "_")) (p "psi") ])))
+    (mk_and (mk_and (mk_imp (mk_eq (v n) (int 0)) (p "phi"))
+                    (mk_imp (mk_eq (v n) (int 1)) (p "chi")))
+       (mk_imp (mk_and (mk_not (mk_eq (v n) (int 0))) (mk_not (mk_eq (v n) (int 1)))) (p "psi")));
+
+  (* a variable default binds the scrutinee: match n with 0 -> φ | m -> m = m
+     ~>  (n = 0 ==> φ) /\ (~(n = 0) ==> n = n) *)
+  check "variable default: x := s"
+    (el (Tm_match (v n, [ arm (P_const (C_int 0)) (p "phi"); arm (P_var m) (mk_eq (v m) (v m)) ])))
+    (mk_and (mk_imp (mk_eq (v n) (int 0)) (p "phi"))
+       (mk_imp (mk_not (mk_eq (v n) (int 0))) (mk_eq (v n) (v n))));
+
+  (* a repeated constant is unreachable: match n with 0 -> φ | 0 -> χ | _ -> ψ *)
+  check "repeated constant dropped"
+    (el (Tm_match (v n, [ arm (P_const (C_int 0)) (p "phi"); arm (P_const (C_int 0)) (p "chi");
+                          arm (P_wild (fresh_var "_")) (p "psi") ])))
+    (mk_and (mk_imp (mk_eq (v n) (int 0)) (p "phi"))
+       (mk_imp (mk_not (mk_eq (v n) (int 0))) (p "psi")));
+
+  (* arms after a default are unreachable: match n with _ -> φ | 0 -> χ  ~>  φ *)
+  check "default first: the rest dropped"
+    (el (Tm_match (v n, [ arm (P_wild (fresh_var "_")) (p "phi"); arm (P_const (C_int 0)) (p "chi") ])))
+    (p "phi");
+
+  (* an `if` nested in an arm is rewritten too (arm bodies are formulas) *)
+  check "nested if in an arm"
+    (el (ifm (v c) (let1 s (v d) (ifm (v s) (p "phi") (p "psi"))) (p "chi")))
+    (mk_and (mk_imp (v c) (mk_and (mk_imp (v d) (p "phi")) (mk_imp (mk_not (v d)) (p "psi"))))
+       (mk_imp (mk_not (v c)) (p "chi")));
+
+  (* left for later steps: constructor patterns (B6), a `when` guard (B9) *)
+  let cons_m = Tm_match (v n, [ arm (P_cons (lid_of_str "Z", [])) (p "phi");
+                                arm (P_cons (lid_of_str "S", [ P_var m ])) (p "psi") ]) in
+  check "constructor patterns: unchanged (B6)" (el cons_m) cons_m;
+  let guarded = Tm_match (v n, [ { (arm (P_const (C_int 0)) (p "phi")) with br_when = Some (v c) };
+                                 arm (P_wild (fresh_var "_")) (p "psi") ]) in
+  check "a when guard: unchanged (B9)" (el guarded) guarded
 
 let () =
   if !failures > 0 then begin
