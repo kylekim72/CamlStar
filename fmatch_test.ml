@@ -88,6 +88,44 @@ type list 'a = | Nil : list 'a | Cons : 'a -> list 'a -> list 'a
   check_bool "true is not in the table (booleans are constants, B5)"
     (Fmatch.lookup_ctor ctx "true" = None) "found"
 
+(* ===== B4: a `let` in formula position ===== *)
+
+let fv s = Tm_fvar (lid_of_str s)
+let v x = Tm_var x
+let app f args = mk_app f args
+let let1 ?(rec_ = false) x def body =
+  Tm_let ({ lb_rec = rec_;
+            lbs = [ { lb_name = x; lb_scheme = None; lb_def = def; lb_measure = None } ] },
+          body)
+let arm pat body = { br_pat = pat; br_when = None; br_body = body }
+
+let () =
+  print_endline "let in a formula:";
+  let ctx = Fmatch.ctx_of_module (fst (vcs_of "module E\n")) in
+  let el = Fmatch.eliminate ctx in
+  let x = fresh_var "x" and y = fresh_var "y" and s = fresh_var "s"
+  and a = fresh_var "a" and b = fresh_var "b" in
+  let le_xy = app (fv "le") [ v x; v y ] in
+
+  (* let s = le x y in s  ~>  le x y *)
+  check "let of a condition" (el (let1 s le_xy (v s))) le_xy;
+
+  (* nested: let a = S x in let b = S a in b = S (S x)  ~>  S (S x) = S (S x) *)
+  let ssx = app (fv "S") [ app (fv "S") [ v x ] ] in
+  check "nested lets"
+    (el (let1 a (app (fv "S") [ v x ]) (let1 b (app (fv "S") [ v a ]) (mk_eq (v b) ssx))))
+    (mk_eq ssx ssx);
+
+  (* the shape of an `if` (mk_if): the let goes, the condition becomes the scrutinee;
+     the `match` itself stays until B5 *)
+  let ifm sc = Tm_match (sc, [ arm (P_const (C_bool true)) (mk_eq (v x) (v y));
+                               arm (P_const (C_bool false)) mk_true ]) in
+  check "the shape of an if: the let goes" (el (let1 s le_xy (ifm (v s)))) (ifm le_xy);
+
+  (* stays: a let rec (rejected at B9) *)
+  let recl = let1 ~rec_:true s le_xy (v s) in
+  check "a let rec stays" (el recl) recl
+
 let () =
   if !failures > 0 then begin
     Printf.printf "%d failure(s)\n" !failures;

@@ -34,7 +34,15 @@ let ctx_of_module (m : modul) : ctx =
 
 let lookup_ctor (ctx : ctx) (c : string) : ctor_info option = Hashtbl.find_opt ctx c
 
-let eliminate (_ : ctx) (phi : term) : term = phi
+(* B4: a `let` in formula position is substituted away, `let x = e in φ` ~> `φ[x := e]`:
+   formulas are pure, so this is sound, and it is how every `if` arrives (`mk_if` binds
+   a non-variable condition, `let s = c in match s with true -> … | false -> …`). A
+   `let rec` or an `and` group stays (B9 rejects it). *)
+let rec eliminate (ctx : ctx) (phi : term) : term =
+  match phi with
+  | Tm_let ({ lb_rec = false; lbs = [ lb ] }, body) ->
+    eliminate ctx (Subst.subst_term [ (lb.lb_name, lb.lb_def) ] body)
+  | _ -> phi
 
 let eliminate_vc (ctx : ctx) (vc : Vc.t) : Vc.t =
   { vc with Vc.hyps = List.map (eliminate ctx) vc.Vc.hyps;
