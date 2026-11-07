@@ -33,13 +33,6 @@ let pred_if_bad n = match n with
   | Z -> ()
   | S m -> ()
 
-(* the refinement is false at S m (the `Z` arm returns `n`, as in match_formula.cst's
-   case 3, so that only the false arm fails) *)
-val pred3 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = n}
-let pred3 n = match n with
-  | Z -> n
-  | S m -> m
-
 (* a match inside an atom (match_formula.cst's case 5), false at S m: the right side is
    m, but S (pred n) = S m there *)
 val succ_pred_bad : n:nat ->
@@ -62,3 +55,13 @@ let len_spec_bad l = match l with
 (* the constant arm is false *)
 val int_case_bad : n:int -> Lemma(ensures (match n with | 0 -> n = 1 | _ -> n <> 0))
 let int_case_bad n = ()
+
+(* the refinement is false at S m (the `Z` arm returns `n`, as in match_formula.cst's
+   case 3, so that only the false arm fails). Kept last: where a refined definition's
+   spec is assumed by every later declaration (todo 57i, refined-spec-axiom), this false
+   spec with pred3's own equation gives `S m = m`, an inconsistency under which a later
+   false lemma would verify vacuously *)
+val pred3 : n:nat -> r:nat{match n with | Z -> r = Z | S m -> r = n}
+let pred3 n = match n with
+  | Z -> n
+  | S m -> m
