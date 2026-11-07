@@ -417,6 +417,55 @@ type nat = | Z : nat | S : nat -> nat
        [ arm (P_const (C_bool true)) (p "P" []); arm (P_const (C_bool false)) mk_true ])))))))
     "a match or let remains"
 
+(* ===== B9: what the rules do not cover is reported ===== *)
+
+let () =
+  print_endline "unsupported, reported:";
+  let rejects name src want =
+    let m, vcs = vcs_of src in
+    let ctx = Fmatch.ctx_of_module m in
+    match List.map (Fmatch.eliminate_vc ctx) vcs with
+    | _ -> check_bool name false "accepted"
+    | exception Fmatch.Unsupported msg ->
+      let contains s sub =
+        let n = String.length sub in
+        let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+        go 0 in
+      check_bool name (contains msg want) ("message: " ^ msg) in
+  let nat = "type nat = | Z : nat | S : nat -> nat\n" in
+  rejects "a polymorphic datatype" ("module Pl\n" ^ nat ^ {|
+type list 'a = | Nil : list 'a | Cons : 'a -> list 'a -> list 'a
+val p : l:list nat -> Lemma(ensures (match l with | Nil -> true | Cons x r -> true))
+let p l = ()
+|}) "definition of p: a `match` on the polymorphic datatype `list` inside a formula";
+  rejects "a let rec in a formula" ("module Lr\n" ^ nat ^ {|
+val r : n:nat -> Lemma(ensures (let rec id (x:nat) = x in id n) = n)
+let r n = ()
+|}) "definition of r: a `let rec` inside a formula is not supported";
+  rejects "a nested pattern" ("module Ne\n" ^ nat ^ {|
+val q : n:nat -> Lemma(ensures (match n with | S (S m) -> true | _ -> true))
+let q n = ()
+|}) "definition of q: a `match` inside a formula with a nested pattern";
+  (* `when` is not a keyword on this base: `S m when isz m` is `S` applied to four
+     patterns, which the checker accepts; reported, not a crash in fold_right2 *)
+  rejects "a constructor with the wrong number of patterns" ("module G\n" ^ nat ^ {|
+let isz (m:nat) = match m with | Z -> true | S k -> false
+val g : n:nat -> Lemma(ensures (match n with | S m when isz m -> true | _ -> true))
+let g n = ()
+|}) "or a constructor applied to the wrong number of patterns";
+  (* and what is covered raises nothing: the test file's ten cases *)
+  let m, vcs = vcs_of {|
+module Ok
+type nat = | Z : nat | S : nat -> nat
+let pred (n:nat) = match n with | Z -> Z | S m -> m
+val pred_spec : n:nat -> Lemma(ensures (match n with | Z -> pred n = Z | S m -> pred n = m))
+let pred_spec n = ()
+|} in
+  let ctx = Fmatch.ctx_of_module m in
+  check_bool "a covered match: no error"
+    (match List.map (Fmatch.eliminate_vc ctx) vcs with _ -> true | exception Fmatch.Unsupported _ -> false)
+    "raised"
+
 let () =
   if !failures > 0 then begin
     Printf.printf "%d failure(s)\n" !failures;

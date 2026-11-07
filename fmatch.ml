@@ -170,8 +170,8 @@ and const_match (ctx : ctx) (pol : polarity) (univ : bool) (s : term) (brs : bra
        | P_cons _ -> assert false) in
   conj (go [] brs)
 
-(* B6: a `match` on a datatype's constructors (no `when` guard, flat sub-patterns: the
-   parser compiles nested patterns away). Default arms are first expanded into
+(* B6: a `match` on a datatype's constructors (no `when` guard; flat sub-patterns, a
+   nested one is left for B9 to report). Default arms are first expanded into
    constructor arms by [Exhaust.expand]; a repeated constructor is unreachable and
    dropped. Each arm `C x̄ -> φ` is then, with the field sorts T̄ from the table, one of
      ∧ form   ∀x̄:T̄. s = C x̄ ==> φ    (arms conjoined)
@@ -199,10 +199,15 @@ and ctor_match (ctx : ctx) (pol : polarity) (univ : bool) (s : term) (brs : bran
   | Some ci when ci.ci_poly || List.exists (fun br -> br.br_when <> None) brs -> None
   | Some ci ->
     let flat = function P_var x | P_wild x -> Some x | _ -> None in
+    (* a constructor of this datatype, its sub-patterns all variables, as many as its
+       fields (the checker accepts `S m when g m` as `S` applied to four patterns where
+       `when` is not lexed as a keyword); anything else is left for B9 to report *)
+    let arity c = List.assoc_opt c (List.map (fun ((l : lid), n) -> (l.bname, n)) ci.ci_siblings) in
     let arms = List.map (fun br -> match br.br_pat with
       | P_cons (c, subs) ->
         let xs = List.filter_map flat subs in
-        if List.length xs = List.length subs then Some (c.bname, xs, br.br_body) else None
+        if List.length xs = List.length subs && arity c.bname = Some (List.length subs)
+        then Some (c.bname, xs, br.br_body) else None
       | _ -> None) (Exhaust.expand ci.ci_siblings s brs) in
     if List.mem None arms then None
     else
@@ -230,9 +235,54 @@ and ctor_match (ctx : ctx) (pol : polarity) (univ : bool) (s : term) (brs : bran
 let eliminate (ctx : ctx) ?(under_universal = false) (pol : polarity) (phi : term) : term =
   elim ctx pol under_universal phi
 
+(* ===== B9: what the rules leave is reported, never handed to ANF ===== *)
+
+exception Unsupported of string
+
+(* the first `match` or `let` left in a formula *)
+let rec leftover (t : term) : term option =
+  match t with
+  | Tm_match _ | Tm_let _ -> Some t
+  | Tm_app (f, a) -> (match leftover f with Some x -> Some x | None -> leftover a)
+  | Tm_quant q -> leftover q.qbody
+  | Tm_ascribed (e, _) -> leftover e
+  | Tm_var _ | Tm_fvar _ | Tm_const _ | Tm_abs _ -> None
+
+(* why the rules left it: the cases [elim] declines *)
+let why (ctx : ctx) (t : term) : string =
+  match t with
+  | Tm_let ({ lb_rec = true; _ }, _) -> "a `let rec` inside a formula is not supported"
+  | Tm_let _ -> "a `let … and …` inside a formula is not supported"
+  | Tm_match (_, brs) when List.exists (fun br -> br.br_when <> None) brs ->
+    "a `when` guard in a `match` inside a formula is not supported"
+  | Tm_match (_, brs) ->
+    (match List.find_map (fun br -> match br.br_pat with
+       | P_cons (c, _) -> Some c.bname | _ -> None) brs with
+     | None -> "this `match` inside a formula is not supported"
+     | Some c ->
+       (match lookup_ctor ctx c with
+        | None -> Printf.sprintf "a `match` on `%s`, which is not a constructor of this module" c
+        | Some ci when ci.ci_poly ->
+          Printf.sprintf "a `match` on the polymorphic datatype `%s` inside a formula is not \
+                          supported (the sorts of its fields are not known there); use a \
+                          monomorphic copy of the type" ci.ci_datatype
+        | Some _ ->
+          "a `match` inside a formula with a nested pattern, or a constructor applied to \
+           the wrong number of patterns, is not supported; match one constructor level at \
+           a time"))
+  | _ -> "this formula is not supported"
+
 (* A VC is refuted as `axioms /\ hyps /\ ~goal`: its hypotheses and axioms are at Pos, its
-   goal at Neg, none under a quantifier. *)
+   goal at Neg, none under a quantifier. Raises [Unsupported], naming the VC, if a
+   `match` or `let` survives the rules (ANF would crash on it). *)
 let eliminate_vc (ctx : ctx) (vc : Vc.t) : Vc.t =
-  { vc with Vc.hyps = List.map (eliminate ctx Pos) vc.Vc.hyps;
-            goal = eliminate ctx Neg vc.Vc.goal;
-            axioms = List.map (eliminate ctx Pos) vc.Vc.axioms }
+  let vc' = { vc with Vc.hyps = List.map (eliminate ctx Pos) vc.Vc.hyps;
+                      goal = eliminate ctx Neg vc.Vc.goal;
+                      axioms = List.map (eliminate ctx Pos) vc.Vc.axioms } in
+  List.iter (fun phi -> match leftover phi with
+    | None -> ()
+    | Some t ->
+      raise (Unsupported (Printf.sprintf "%s: %s: %s"
+        (string_of_range vc.Vc.range) vc.Vc.reason (why ctx t))))
+    (vc'.Vc.goal :: vc'.Vc.hyps @ vc'.Vc.axioms);
+  vc'

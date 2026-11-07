@@ -144,4 +144,7 @@ let () =
        exit 1
      | Check.Check_error msg ->
        Printf.eprintf "check error: %s\n" msg;
+       exit 1
+     | Fmatch.Unsupported msg ->
+       Printf.eprintf "unsupported in a formula: %s\n" msg;
        exit 1)

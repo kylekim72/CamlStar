@@ -5,11 +5,11 @@
    dies (`anf: unexpected node in formula position`). This pass rewrites them into
    connectives before ANF:
      match s with C x̄ -> φ | D -> ψ   ~>   (∀x̄. s = C x̄ ==> φ) /\ (s = D ==> ψ)
+                                      or   (∃x̄. s = C x̄ /\ φ) \/ (s = D /\ ψ)
      if c then φ else ψ               ~>   (c ==> φ) /\ (~c ==> ψ)
-   It runs once per VC, in [Smt.solve_module] before the first query, so the query,
-   CEGQI and the countermodel all see the rewritten VC.
-
-   Currently the identity (plan step B2). *)
+   the constructor form chosen by polarity (see [eliminate]). It runs once per VC, in
+   [Smt.solve_module] before the first query, so the query, CEGQI and the countermodel
+   all see the rewritten VC; what it does not cover raises [Unsupported]. *)
 
 (* What the rewrite needs to know about the module: its constructors. *)
 type ctx
@@ -44,6 +44,14 @@ type polarity = Pos | Neg
    a `∀∃` alternation, nor a universal (say over `Int`) the user did not write. *)
 val eliminate : ctx -> ?under_universal:bool -> polarity -> Ast.term -> Ast.term
 
-(* [eliminate_vc ctx vc]: [eliminate] on the VC's hypotheses, goal and axioms (the
-   `assume`d formulas are among the axioms). *)
+(* What the rewrite does not cover, reported instead of reaching ANF (where it would be
+   `Fatal error: anf: unexpected node`): a `let rec` or `let … and …` in a formula, a
+   `when` guard, a nested pattern or a constructor applied to the wrong number of
+   patterns, a polymorphic datatype. The message starts with the VC's location and
+   reason. *)
+exception Unsupported of string
+
+(* [eliminate_vc ctx vc]: [eliminate] on the VC's hypotheses (Pos), goal (Neg) and axioms
+   (Pos; the `assume`d formulas are among them). Raises [Unsupported] if a `match` or
+   `let` is left. *)
 val eliminate_vc : ctx -> Vc.t -> Vc.t
